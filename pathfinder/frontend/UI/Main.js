@@ -1,6 +1,15 @@
 
 
 (function () {
+  const SUPABASE_URL = "https://gnpurfdfxfhzhisiqqez.supabase.co";
+  const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_38ZHMsAA0_iPSa6ex9YKuQ_CCTmNjMW";
+  const SUPABASE_FUNCTION_URL = `${SUPABASE_URL}/functions/v1/hal`;
+  const ACCESS_TOKEN_KEY = "pathfinder-supabase-access-token";
+  const REFRESH_TOKEN_KEY = "pathfinder-supabase-refresh-token";
+  const TOKEN_EXPIRY_KEY = "pathfinder-supabase-token-expiry";
+  const SUPABASE_LOGIN_EMAIL = "hplaskoff@muhlenberg.edu";
+  const SUPABASE_LOGIN_PASSWORD = "pathfinder2026";
+
   // Student details for the planner.
   const student = {
     name: "Andrew Jarrah",
@@ -34,17 +43,17 @@
   const isHistoryPage = currentPage === "history";
   const isOpportunitiesPage = currentPage === "opportunities";
   const COURSE_HISTORY_KEY = "pathfinder-course-history";
-  const API_BASE_URL = "/api";
+  const COURSE_CATALOG_URL = "./course-catalog.csv";
   const LETTER_GRADE_POINTS = {
     "A+": 4, A: 4, "A-": 3.7, "B+": 3.3, B: 3, "B-": 2.7,
     "C+": 2.3, C: 2, "C-": 1.7, "D+": 1.3, D: 1, "D-": 0.7, F: 0,
   };
-  let programDefinitions = [
+  const programDefinitions = [
     {
       name: "Computer Science",
       type: "major",
       requirements: [
-        { label: "Computer Science I", matches: (course) => course.subject === "CSI" && course.name.includes("Computer Science I"), slots: 1 },
+        { label: "Computer Science I", matches: (course) => course.subject === "CSI" && /^Computer Science I(?::|$)/.test(course.name), slots: 1 },
         { label: "CSI 111 — Computer Science II", codes: ["CSI 111"], slots: 1 },
         { label: "CSI 210 — Software Engineering", codes: ["CSI 210"], slots: 1 },
         { label: "CSI 220 — Data Structures & Algorithms", codes: ["CSI 220"], slots: 1 },
@@ -103,156 +112,32 @@
     },
   ];
 
-  const API_CACHE_PREFIX = "pathfinder-api-cache:";
-  const API_CACHE_TTL_MS = 5 * 60 * 1000;
-
-  async function apiGet(path) {
-    const cacheKey = `${API_CACHE_PREFIX}${path}`;
-    let cached = null;
-    try {
-      const stored = sessionStorage.getItem(cacheKey);
-      if (stored) cached = JSON.parse(stored);
-    } catch {
-      cached = null;
-    }
-
-    if (cached?.savedAt && Date.now() - cached.savedAt < API_CACHE_TTL_MS) {
-      return cached.payload;
-    }
-
-      try {
-        const response = await fetch(`${API_BASE_URL}${path}`, {
-          headers: { Accept: "application/json" },
-          credentials: "same-origin",
-          signal: AbortSignal.timeout(15000),
-        });
-      let payload;
-      try { payload = await response.json(); } catch { payload = null; }
-      if (!response.ok) {
-        throw new Error(payload?.error || `API request failed (${response.status})`);
-      }
-      try {
-        sessionStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), payload }));
-      } catch {
-        // Storage can be unavailable or full; the live response remains usable.
-      }
-      return payload;
-    } catch (error) {
-      // Keep the last known catalog usable during a temporary network outage.
-      if (cached?.payload) return cached.payload;
-      throw error;
-    }
-  }
-
-  function normalizeApiCourse(row) {
-    const subject = String(row.prefix ?? row.subject ?? "").trim();
-    const number = String(row.number ?? "").trim();
-    const name = String(row.name ?? row.title ?? "").trim();
-    const hasUnits = row.units !== null && row.units !== undefined && String(row.units).trim() !== "";
-    const parsedUnits = hasUnits ? Number(row.units) : null;
-    return {
-      id: row.id,
-      subject,
-      prefix: subject,
-      number,
-      name,
-      code: `${subject} ${number}`.trim(),
-      units: Number.isFinite(parsedUnits) && parsedUnits >= 0 ? parsedUnits : null,
-      prerequisites: row.prerequisites_text ?? "",
-      description: row.description ?? "",
-      gar: row.gar ?? null,
-    };
-  }
-
-  function apiRequirementMatches(course, item) {
-    const prefix = String(item.prefix ?? "").trim().toLowerCase();
-    if (!prefix || String(course.subject).trim().toLowerCase() !== prefix) return false;
-    if (item.number !== null && item.number !== undefined && String(item.number).trim() !== "") {
-      return String(course.number).trim().toLowerCase() === String(item.number).trim().toLowerCase();
-    }
-    const number = Number.parseInt(course.number, 10);
-    const min = item.min_number == null ? null : Number(item.min_number);
-    const max = item.max_number == null ? null : Number(item.max_number);
-    return Number.isFinite(number) && (min === null || number >= min) && (max === null || number <= max) && (min !== null || max !== null);
-  }
-
-  async function loadProgramsFromApi() {
-    const response = await apiGet("/programs/complete");
-    const rows = Array.isArray(response?.data) ? response.data : [];
-
-    if (rows.length === 0) {
-      throw new Error("No academic programs were returned by Supabase.");
-    }
-    const definitions = rows.map((program) => ({
-      id: program.id,
-      name: program.name,
-      type: String(program.type ?? "").toLowerCase(),
-      requirements: (Array.isArray(program.requirements) ? program.requirements : []).map((requirement) => {
-        const items = Array.isArray(requirement.items) ? requirement.items : [];
-        const slotsValue = Number(requirement.courses_required);
-        return {
-          label: requirement.name,
-          slots: Number.isFinite(slotsValue) && slotsValue > 0 ? slotsValue : Math.max(1, items.length),
-          matches: (course) => items.some((item) => apiRequirementMatches(course, item)),
-        };
-      }),
-    }));
-    programDefinitions = definitions.filter((program) => ["major", "minor"].includes(program.type));
-    majorOptions = [...new Set(programDefinitions.filter((program) => program.type === "major").map((program) => program.name))];
-    minorOptions = [...new Set(programDefinitions.filter((program) => program.type === "minor").map((program) => program.name))];
-    if (majorOptions.length && !majorOptions.includes(initialProgramSelection.major)) {
-      initialProgramSelection.major = majorOptions[0];
-    }
-    return response.data_source ?? "unknown";
-  }
-
   const PROGRAM_SELECTION_KEY = "pathfinder-program-selection";
   const initialProgramSelection = { major: "Computer Science", minors: [] };
-  let majorOptions = [...new Set(programDefinitions.filter((program) => program.type === "major").map((program) => program.name))];
-  let minorOptions = [...new Set(programDefinitions.filter((program) => program.type === "minor").map((program) => program.name))];
+  const majorOptions = [...new Set(programDefinitions.filter((program) => program.type === "major").map((program) => program.name))];
+  const minorOptions = [...new Set(programDefinitions.filter((program) => program.type === "minor").map((program) => program.name))];
   const isProgramsPage = currentPage === "programs";
   let unsupportedMinorsRemoved = false;
 
-
   function getProgramSelection() {
-    const fallback = {
-      major: initialProgramSelection.major,
-      minors: [...initialProgramSelection.minors]
-    };
-  
-    try {
-      const stored = localStorage.getItem(PROGRAM_SELECTION_KEY);
-      if (!stored) return fallback;
-  
-      const selection = JSON.parse(stored);
-  
-      if (!selection || typeof selection.major !== "string") {
-        return fallback;
-      }
-  
-      const major =
-        !majorOptions.length || majorOptions.includes(selection.major)
-          ? selection.major
-          : majorOptions[0];
-  
-      const minors = Array.isArray(selection.minors)
-        ? [...new Set(selection.minors)]
-            .filter(minor =>
-              typeof minor === "string" &&
-              minor !== major &&
-              (!minorOptions.length || minorOptions.includes(minor))
-            )
-            .slice(0, 2)
-        : [];
-  
-      return { major, minors };
-  
-    } catch (error) {
-      console.warn("Could not load saved program selection:", error);
-      return fallback;
-    }
-  }
+    const stored = localStorage.getItem(PROGRAM_SELECTION_KEY);
+    if (!stored) return { major: initialProgramSelection.major, minors: [...initialProgramSelection.minors] };
 
+    const selection = JSON.parse(stored);
+    if (!selection || !majorOptions.includes(selection.major) || !Array.isArray(selection.minors) ||
+      selection.minors.length > 2 || selection.minors.some((minor) => typeof minor !== "string" || minor === selection.major) ||
+      new Set(selection.minors).size !== selection.minors.length) {
+      throw new Error("Saved major and minor selections are invalid.");
+    }
+    const supportedMinors = selection.minors.filter((minor) => minorOptions.includes(minor));
+    if (supportedMinors.length !== selection.minors.length) {
+      unsupportedMinorsRemoved = true;
+      const updatedSelection = { major: selection.major, minors: supportedMinors };
+      saveProgramSelection(updatedSelection);
+      return updatedSelection;
+    }
+    return selection;
+  }
 
   function saveProgramSelection(selection) {
     localStorage.setItem(PROGRAM_SELECTION_KEY, JSON.stringify(selection));
@@ -268,6 +153,18 @@
 
   function saveCourseHistory(history) {
     localStorage.setItem(COURSE_HISTORY_KEY, JSON.stringify(history));
+  }
+
+  function isBlockedAsFirstComputerScienceCourse(course, history, editingCode = null) {
+    const selection = getProgramSelection();
+    if (selection.major !== "Computer Science") return false;
+    if (!["CSI 111", "CSI 970"].includes(course.code)) return false;
+    const remainingHistory = editingCode
+      ? history.filter((saved) => saved.code !== editingCode)
+      : history;
+    return !remainingHistory.some((saved) =>
+      saved.subject === "CSI" && !["CSI 111", "CSI 970"].includes(saved.code)
+    );
   }
 
   function calculateGpa(history) {
@@ -1116,17 +1013,18 @@
       background: #f8e9ec;
     }
     .hal-options {
-      display: grid;
+      display: flex;
       padding: 10px 12px 12px;
-      grid-template-columns: 1fr 1fr;
+      flex-wrap: wrap;
+      justify-content: center;
       gap: 7px;
       border-top: 1px solid ${COLORS.LINE};
     }
     .hal-option {
-      min-height: 36px;
-      padding: 7px 8px;
+      min-height: 32px;
+      padding: 7px 10px;
       border: 1px solid ${COLORS.LINE};
-      border-radius: 6px;
+      border-radius: 999px;
       background: #fff;
       color: ${COLORS.INK};
       font-size: 11px;
@@ -1138,6 +1036,47 @@
     .hal-option:focus-visible {
       border-color: ${COLORS.RED};
       color: ${COLORS.DARK_RED};
+    }
+    .hal-composer {
+      display: grid;
+      padding: 10px 12px 12px;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 7px;
+      border-top: 1px solid ${COLORS.LINE};
+    }
+    .hal-input {
+      min-width: 0;
+      height: 38px;
+      box-sizing: border-box;
+      padding: 8px 10px;
+      border: 1px solid ${COLORS.LINE};
+      border-radius: 6px;
+      color: ${COLORS.INK};
+      font: inherit;
+      font-size: 12px;
+    }
+    .hal-input:focus {
+      border-color: ${COLORS.RED};
+      outline: 2px solid rgba(164, 0, 29, 0.12);
+    }
+    .hal-send {
+      min-width: 58px;
+      border: 0;
+      border-radius: 6px;
+      background: ${COLORS.RED};
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .hal-send:hover,
+    .hal-send:focus-visible {
+      background: ${COLORS.DARK_RED};
+    }
+    .hal-send:disabled,
+    .hal-input:disabled {
+      cursor: wait;
+      opacity: 0.65;
     }
     @media (max-width: 900px) {
       .pathfinder-shell {
@@ -1439,7 +1378,7 @@
     const selection = getProgramSelection();
     const card = createElement("section", "planner-card");
     card.appendChild(textNode("h2", "planner-card-title", "Choose your academic programs"));
-    card.appendChild(textNode("p", "planner-note", "Select one major and up to two minors. Your choices are currently saved in this browser and used for your dashboard and requirement progress."));
+    card.appendChild(textNode("p", "planner-note", "Select one major and up to two minors. Your choices are saved in this browser and used for your dashboard and requirement progress."));
     card.appendChild(textNode("p", "planner-note", "Current requirement data is available for Computer Science and Mathematics. Other programs are not selectable yet."));
     if (unsupportedMinorsRemoved) {
       card.appendChild(textNode("p", "planner-error", "A saved minor was removed because its requirement data is not available."));
@@ -1576,18 +1515,45 @@
   }
 
   async function loadCourseCatalog() {
-    const response = await apiGet("/courses");
-    const rows = Array.isArray(response.data) ? response.data : [];
-    const courses = rows.map(normalizeApiCourse)
-      .filter((course) => course.subject && course.number && course.name);
-    if (!courses.length) throw new Error("The API returned no complete course records.");
+    const response = await fetch(COURSE_CATALOG_URL);
+    if (!response.ok) throw new Error(`Catalog request failed (${response.status}).`);
+
+    const rows = parseCSV(await response.text());
+    const headers = rows.shift();
+    if (!headers) throw new Error("The course catalog is empty.");
+    const normalizedHeaders = headers.map((header) => header.trim().toLowerCase());
+    const subjectIndex = normalizedHeaders.indexOf("subject");
+    const numberIndex = normalizedHeaders.indexOf("number");
+    const nameIndex = normalizedHeaders.indexOf("name");
+    const unitsIndex = normalizedHeaders.indexOf("course unit(s):");
+    if (subjectIndex < 0 || numberIndex < 0 || nameIndex < 0) {
+      throw new Error("The catalog is missing the Subject, Number, or Name column.");
+    }
+
+    const courses = rows.map((row) => {
+      const subject = (row[subjectIndex] || "").trim();
+      const number = (row[numberIndex] || "").trim();
+      const name = (row[nameIndex] || "").trim();
+      const unitValue = unitsIndex < 0 ? "" : (row[unitsIndex] || "").trim();
+      const parsedUnits = Number.parseFloat(unitValue);
+      return {
+        subject,
+        number,
+        name,
+        code: `${subject} ${number}`,
+        units: Number.isFinite(parsedUnits) && parsedUnits > 0 ? parsedUnits : null,
+      };
+    }).filter((course) => course.subject && course.number && course.name);
+
+    if (!courses.length) throw new Error("The catalog did not contain any complete course entries.");
     return courses;
   }
 
   function buildHistoryEditor(catalog) {
     const card = createElement("section", "planner-card");
     card.appendChild(textNode("h2", "planner-card-title", "Completed course history"));
-    card.appendChild(textNode("p", "planner-note", "Choose courses from the catalog and save their grade and course units. Records are currently stored in this browser; student-history syncing is not yet available in the backend."));
+    card.appendChild(textNode("p", "planner-note", "Choose courses from the catalog and save their grade and course units. Records are stored locally in this browser."));
+    card.appendChild(textNode("p", "planner-note", "Computer Science majors must complete another CSI course before CSI 111 or CSI 970."));
 
     const form = createElement("form", "course-entry-form");
     const courseField = createElement("div", "planner-field");
@@ -1624,7 +1590,7 @@
     unitsLabel.htmlFor = "completed-course-units";
     unitsInput.id = "completed-course-units";
     unitsInput.type = "number";
-    unitsInput.min = "0";
+    unitsInput.min = "0.5";
     unitsInput.max = "10";
     unitsInput.step = "0.5";
     unitsInput.required = true;
@@ -1722,9 +1688,7 @@
 
     courseInput.addEventListener("input", () => {
       const selected = catalog.find((course) => course.code.toLowerCase() === courseInput.value.trim().toLowerCase());
-      if (selected && selected.units !== null && selected.units !== undefined) {
-        unitsInput.value = String(selected.units);
-      }
+      if (selected && selected.units) unitsInput.value = String(selected.units);
     });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1734,12 +1698,16 @@
         showError("Choose a course code from the catalog suggestions.");
         return;
       }
-      const units = Number.parseFloat(unitsInput.value);
-      if (!Number.isFinite(units) || units < 0 || units > 10) {
-        showError("Enter course units between 0 and 10.");
+      const history = getCourseHistory();
+      if (isBlockedAsFirstComputerScienceCourse(selected, history, editingCode)) {
+        showError("CSI 111 and CSI 970 cannot be your first Computer Science major course.");
         return;
       }
-      const history = getCourseHistory();
+      const units = Number.parseFloat(unitsInput.value);
+      if (!Number.isFinite(units) || units < 0.5 || units > 10) {
+        showError("Enter course units between 0.5 and 10.");
+        return;
+      }
       const record = {
         code: selected.code,
         subject: selected.subject,
@@ -1779,11 +1747,10 @@
 
     try {
       const courses = await loadCourseCatalog();
-      // Display the complete course catalog returned by the backend, not only STEM subjects.
-      const listedCourses = courses;
+      const listedCourses = courses.filter((course) => ["MTH", "MTH/STA", "STA", "CSI"].includes(course.subject));
       page.appendChild(buildHistoryEditor(listedCourses));
 
-      summary.textContent = `${listedCourses.length.toLocaleString()} courses in the full catalog`;
+      summary.textContent = `${listedCourses.length.toLocaleString()} Mathematics, Statistics, and Computer Science courses`;
       const filterInput = createElement("input");
       filterInput.type = "search";
       filterInput.placeholder = "Filter catalog by subject, number, or name";
@@ -1884,11 +1851,13 @@
     const panel = createElement("div", "hal-panel");
     panel.hidden = true;
     panel.setAttribute("aria-label", "HAL help menu");
+    const conversation = [];
 
     const header = createElement("div", "hal-header");
+    const status = textNode("p", "hal-status", "Choose an option or ask a question");
     header.append(
       textNode("h2", "hal-title", "HAL · PathFinder Assistant"),
-      textNode("p", "hal-status", "Choose an option to get started")
+      status
     );
     const messages = createElement("div", "hal-messages");
     messages.setAttribute("role", "log");
@@ -1917,6 +1886,146 @@
       button.addEventListener("click", () => goToPage(pageName));
       messages.appendChild(button);
       messages.scrollTop = messages.scrollHeight;
+    };
+
+    const extractReply = (payload) => {
+      if (typeof payload === "string") return payload;
+      if (payload?.reply) return typeof payload.reply === "string" ? payload.reply : extractReply(payload.reply);
+      if (payload?.answer) return typeof payload.answer === "string" ? payload.answer : extractReply(payload.answer);
+      if (payload?.message) return typeof payload.message === "string" ? payload.message : extractReply(payload.message);
+      if (payload?.content) return typeof payload.content === "string" ? payload.content : extractReply(payload.content);
+      if (payload?.choices?.[0]?.message?.content) return payload.choices[0].message.content;
+      if (payload?.data) return extractReply(payload.data);
+      return null;
+    };
+
+    const refreshAccessToken = async () => {
+      const refreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY);
+      if (refreshToken) {
+        const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+          method: "POST",
+          headers: {
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.ok && data.access_token) {
+          sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
+          if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
+          if (Number.isFinite(data.expires_at)) {
+            sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(data.expires_at));
+          } else if (Number.isFinite(data.expires_in)) {
+            sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(Math.floor(Date.now() / 1000) + data.expires_in));
+          }
+          return data.access_token;
+        }
+      }
+
+      const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_PUBLISHABLE_KEY,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: SUPABASE_LOGIN_EMAIL,
+          password: SUPABASE_LOGIN_PASSWORD,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.access_token) return null;
+
+      sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
+      if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
+      if (Number.isFinite(data.expires_at)) {
+        sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(data.expires_at));
+      } else if (Number.isFinite(data.expires_in)) {
+        sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(Math.floor(Date.now() / 1000) + data.expires_in));
+      }
+      return data.access_token;
+    };
+
+    const getAccessToken = async () => {
+      let accessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+      const expiresAt = Number(sessionStorage.getItem(TOKEN_EXPIRY_KEY));
+      if (!accessToken) return await refreshAccessToken();
+      if (expiresAt && expiresAt <= Math.floor(Date.now() / 1000) + 30) {
+        accessToken = await refreshAccessToken();
+      }
+      return accessToken;
+    };
+
+    const sendToHal = async (question) => {
+      const trimmedQuestion = question.trim();
+      if (!trimmedQuestion) return;
+
+      addMessage(trimmedQuestion, true);
+      conversation.push({ role: "user", content: trimmedQuestion });
+      const loadingMessage = textNode("p", "hal-message", "HAL is thinking...");
+      messages.appendChild(loadingMessage);
+      messages.scrollTop = messages.scrollHeight;
+
+      const input = composer.querySelector(".hal-input");
+      const sendButton = composer.querySelector(".hal-send");
+      input.disabled = true;
+      sendButton.disabled = true;
+      status.textContent = "Asking HAL...";
+
+      try {
+        let accessToken = await getAccessToken();
+        if (!accessToken) throw new Error("Sign-in expired");
+
+        let response = await fetch(SUPABASE_FUNCTION_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            apikey: SUPABASE_PUBLISHABLE_KEY,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ messages: conversation }),
+        });
+
+        if (response.status === 401) {
+          accessToken = await refreshAccessToken();
+          if (!accessToken) throw new Error("Sign-in expired");
+          response = await fetch(SUPABASE_FUNCTION_URL, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              apikey: SUPABASE_PUBLISHABLE_KEY,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ messages: conversation }),
+          });
+        }
+
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const detail = payload?.error?.message || payload?.error || payload?.message;
+          throw new Error(detail ? String(detail) : `HAL request failed (${response.status})`);
+        }
+
+        const reply = extractReply(payload);
+        if (!reply) throw new Error("HAL returned an empty response");
+        loadingMessage.remove();
+        addMessage(reply);
+        conversation.push({ role: "assistant", content: reply });
+        status.textContent = "HAL is ready";
+      } catch (error) {
+        loadingMessage.remove();
+        const expired = error.message === "Sign-in expired";
+        addMessage(expired
+          ? "Your sign-in has expired. Please log out and sign in again."
+          : "HAL could not answer right now. Please try again.");
+        status.textContent = "HAL is unavailable";
+      } finally {
+        input.disabled = false;
+        sendButton.disabled = false;
+        input.value = "";
+        input.focus();
+      }
     };
 
     const respond = (action) => {
@@ -1973,6 +2082,21 @@
       options.appendChild(button);
     });
 
+    const composer = createElement("form", "hal-composer");
+    const input = document.createElement("input");
+    input.className = "hal-input";
+    input.type = "text";
+    input.placeholder = "Ask HAL about academics...";
+    input.setAttribute("aria-label", "Message HAL");
+    input.autocomplete = "off";
+    const sendButton = textNode("button", "hal-send", "Send");
+    sendButton.type = "submit";
+    composer.append(input, sendButton);
+    composer.addEventListener("submit", (event) => {
+      event.preventDefault();
+      sendToHal(input.value);
+    });
+
     const toggle = textNode("button", "hal-toggle", "Ask HAL");
     toggle.type = "button";
     toggle.setAttribute("aria-expanded", "false");
@@ -1985,7 +2109,7 @@
       if (!panel.hidden) options.querySelector("button").focus();
     });
 
-    panel.append(header, messages, options);
+    panel.append(header, messages, options, composer);
     widget.append(panel, toggle);
     return widget;
   }
@@ -1995,17 +2119,6 @@
     if (sessionStorage.getItem("pathfinder-authenticated") !== "true") {
       window.location.replace("login.html");
       return;
-    }
-
-    let apiLoadError = "";
-    try {
-      await loadProgramsFromApi();
-    } catch (error) {
-      apiLoadError = "Program requirements could not be loaded from the backend. Check the API and Supabase connection.";
-      programDefinitions = [];
-      majorOptions = [];
-      minorOptions = [];
-      console.error("Could not load programs from API:", error);
     }
 
     const page = pageContent[currentPage];
@@ -2059,14 +2172,11 @@
 
     const signOutButton = textNode("button", "sidebar-button sidebar-signout", "LOG OUT");
     signOutButton.addEventListener("click", () => {
-      const confirmed = window.confirm(
-        "Are you sure you want to log out of PathFinder?"
-      );
-    
-      if (!confirmed) return;
-    
       sessionStorage.removeItem("pathfinder-authenticated");
-      window.location.replace("login.html?signed_out=1");
+      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+      sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+      sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+      window.location.replace("login.html");
     });
 
     sidebarNav.append(progressButton, submenu, coursesButton, opportunitiesButton, programsButton);
@@ -2085,11 +2195,6 @@
 
     const main = createElement("main", `main-panel${currentPage === "index" ? " dashboard-page" : ""}`);
     let header = null;
-    if (apiLoadError) {
-      const warning = textNode("p", "planner-error", apiLoadError);
-      warning.setAttribute("role", "alert");
-      main.appendChild(warning);
-    }
 
     if (isCoursesPage) {
       header = buildPageHeader("Courses", "2026–27 COURSE CATALOG");
@@ -2132,6 +2237,7 @@
     const majorProgress = majorProgram ? evaluateProgram(majorProgram, history).percent : null;
     const completedUnits = history.reduce((total, course) => total + course.units, 0);
 
+
     const charts = createElement("div", "progress-charts");
     if (majorProgress !== null) charts.appendChild(createProgressRing(`MAJOR · ${selection.major}`, majorProgress, COLORS.RED));
     selection.minors.forEach((minor) => {
@@ -2155,29 +2261,9 @@
     document.body.append(shell, buildHalChatWidget());
   }
 
-    function startApp() {
-    init().catch((error) => {
-      console.error("PathFinder startup failed:", error);
-  
-      const message = document.createElement("div");
-      message.style.padding = "30px";
-  
-      const heading = document.createElement("h2");
-      heading.textContent = "PathFinder could not load.";
-  
-      const details = document.createElement("p");
-      details.textContent = error.message;
-  
-      message.append(heading, details);
-      document.body.appendChild(message);
-    });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
   }
-  
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", startApp);
-    } else {
-      startApp();
-    }
-    })();
-  
-   
+})();
