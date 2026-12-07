@@ -1,22 +1,16 @@
 const SESSION_KEY = 'pathfinder-authenticated';
-const SIGN_IN_EMAIL = 'demo@muhlenberg.edu';
-const SIGN_IN_PASSWORD = 'PathfinderDemo1!';
 const SUPABASE_URL = 'https://gnpurfdfxfhzhisiqqez.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_38ZHMsAA0_iPSa6ex9YKuQ_CCTmNjMW';
 const ACCESS_TOKEN_KEY = 'pathfinder-supabase-access-token';
 const REFRESH_TOKEN_KEY = 'pathfinder-supabase-refresh-token';
 const TOKEN_EXPIRY_KEY = 'pathfinder-supabase-token-expiry';
-const SUPABASE_LOGIN_EMAIL = 'hplaskoff@muhlenberg.edu';
-const SUPABASE_LOGIN_PASSWORD = 'pathfinder2026';
 const form = document.getElementById('login-form');
 const email = document.getElementById('email');
 const password = document.getElementById('password');
 const togglePassword = document.getElementById('toggle-password');
 const message = document.getElementById('form-message');
 
-if (sessionStorage.getItem(SESSION_KEY) === 'true') {
-  window.location.replace('index.html');
-}
+// Always allow a fresh individual sign-in from the login page.
 
 function setError(field, error) {
   document.getElementById(`${field.id}-error`).textContent = error;
@@ -47,10 +41,6 @@ form.addEventListener('submit', async (event) => {
   setError(password, password.value ? '' : 'Please enter the password.');
   if (!validEmail || !password.value) return;
 
-  if (address !== SIGN_IN_EMAIL || password.value !== SIGN_IN_PASSWORD) {
-    showMessage('The email address or password is incorrect.');
-    return;
-  }
 
   const submitButton = form.querySelector('[type="submit"]');
   submitButton.disabled = true;
@@ -64,17 +54,30 @@ form.addEventListener('submit', async (event) => {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        email: SUPABASE_LOGIN_EMAIL,
-        password: SUPABASE_LOGIN_PASSWORD,
+        email: address,
+        password: password.value,
       }),
     });
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok || !data.access_token) {
-      showMessage('PathFinder could not start the HAL session. Please try again.');
+      showMessage('Sign-in failed. Check your email and password.');
       return;
     }
 
+    const profileResponse = await fetch(
+      `${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(data.user.id)}&select=id,full_name,role,student_number,class_year,graduation_term`,
+      { headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${data.access_token}` } }
+    );
+    const profiles = await profileResponse.json().catch(() => []);
+    if (!profileResponse.ok || !Array.isArray(profiles) || profiles.length !== 1 || profiles[0].role !== 'student') {
+      showMessage('No authorized student profile was found. Contact the PathFinder team.');
+      return;
+    }
+    sessionStorage.removeItem(ACCESS_TOKEN_KEY);
+    sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+    sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
+    sessionStorage.setItem('pathfinder-auth-version', '2');
     sessionStorage.setItem(SESSION_KEY, 'true');
     sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
     if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
@@ -83,9 +86,9 @@ form.addEventListener('submit', async (event) => {
     } else if (Number.isFinite(data.expires_in)) {
       sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(Math.floor(Date.now() / 1000) + data.expires_in));
     }
-    window.location.replace('index.html');
+    window.location.replace(location.hostname.endsWith('.github.io') ? 'dashboard.html' : 'index.html');
   } catch (error) {
-    showMessage('Unable to connect to HAL right now. Check your connection and try again.');
+    showMessage('Unable to sign in right now. Check your connection and try again.');
   } finally {
     submitButton.disabled = false;
     submitButton.innerHTML = 'Sign In <span aria-hidden="true">→</span>';
