@@ -174,13 +174,19 @@
     const qualityPoints = eligible.reduce((total, course) => total + LETTER_GRADE_POINTS[course.grade] * course.units, 0);
     return (qualityPoints / units).toFixed(2);
   }
+function matchesRequirement(course, requirement) {
+  if (requirement.codes) {
+    return requirement.codes.includes(course.code);
+  }
 
+  return requirement.matches(course);
+}
   function evaluateProgram(program, history, catalog = []) {
     const courseByCode = new Map(history.map((course) => [course.code, course]));
     const usedCodes = new Set();
     const requirements = program.requirements.map((requirement) => {
       let candidates = history.filter((course) => {
-        const matchesCode = requirement.codes ? requirement.codes.includes(course.code) : requirement.matches(course);
+        const matchesCode = matchesRequirement(course, requirement);
         return matchesCode && !usedCodes.has(course.code);
       });
       const hasOneHundredLevelCourse = candidates.some((course) => Number.parseInt(course.number, 10) < 200);
@@ -204,7 +210,7 @@
       }
       complete.slice(0, completedSlots).forEach((course) => usedCodes.add(course.code));
       let availableCourses = catalog.filter((course) => {
-        const matchesCode = requirement.codes ? requirement.codes.includes(course.code) : requirement.matches(course);
+        const matchesCode = matchesRequirement(course, requirement);
         const isOneHundredLevel = Number.parseInt(course.number, 10) < 200;
         return matchesCode && !courseByCode.has(course.code) && !usedCodes.has(course.code) &&
           (!requirement.maxOneHundredLevel || !hasOneHundredLevelCourse || !isOneHundredLevel);
