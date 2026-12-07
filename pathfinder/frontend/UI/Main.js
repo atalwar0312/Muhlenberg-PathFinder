@@ -1414,8 +1414,8 @@ function matchesRequirement(course, requirement) {
     const content = createElement("section", "planner-card");
     content.appendChild(textNode("h2", "planner-card-title", `${label}: ${programName}`));
 
-    if (!program) {
-      content.appendChild(textNode("p", "planner-note", "Progress is unavailable because this program's requirement data is not included in the current catalog files."));
+    if (!program?.requirements.length) {
+      content.appendChild(textNode("p", "planner-note", "Progress is unavailable until this program’s requirements are complete and reviewed."));
       return content;
     }
 
@@ -1863,16 +1863,22 @@ function matchesRequirement(course, requirement) {
 
     try {
       const courses = await loadCourseCatalog();
-      const listedCourses = courses;
+      const listedCourses = [...courses].sort((a, b) => a.subject.localeCompare(b.subject) || a.number.localeCompare(b.number, undefined, { numeric: true }) || a.name.localeCompare(b.name));
+      const subjects = [...new Set(listedCourses.map(c => c.subject))];
       page.appendChild(buildHistoryEditor(listedCourses));
 
-      summary.textContent = `${listedCourses.length.toLocaleString()} courses across all departments`;
+      summary.textContent = `${listedCourses.length.toLocaleString()} courses across ${subjects.length} subjects`;
       const filterInput = createElement("input");
       filterInput.type = "search";
       filterInput.placeholder = "Filter catalog by subject, number, or name";
       filterInput.setAttribute("aria-label", "Filter catalog");
       filterInput.style.cssText = "width:calc(100% - 32px); margin:0 16px 12px; padding:9px 10px; border:1px solid #dedede; border-radius:6px;";
-      section.appendChild(filterInput);
+      const subjectSelect = createElement("select");
+      subjectSelect.setAttribute("aria-label", "Filter by subject");
+      subjectSelect.style.cssText = filterInput.style.cssText;
+      subjectSelect.appendChild(new Option("All subjects", ""));
+      subjects.forEach(subject => subjectSelect.appendChild(new Option(subject, subject)));
+      section.append(subjectSelect, filterInput);
       const tableWrap = createElement("div", "course-table-wrap");
       const table = createElement("table", "course-table");
       const head = document.createElement("thead");
@@ -1891,6 +1897,7 @@ function matchesRequirement(course, requirement) {
         [course.subject, course.number, course.name].forEach((value) => {
           courseRow.appendChild(textNode("td", null, value));
         });
+        courseRow.dataset.subject = course.subject;
         courseRow.dataset.search = `${course.subject} ${course.number} ${course.name}`.toLowerCase();
         fragment.appendChild(courseRow);
       });
@@ -1898,12 +1905,17 @@ function matchesRequirement(course, requirement) {
       table.append(head, body);
       tableWrap.appendChild(table);
       section.appendChild(tableWrap);
-      filterInput.addEventListener("input", () => {
+      const applyFilters = () => {
         const query = filterInput.value.trim().toLowerCase();
-        Array.from(body.rows).forEach((row) => {
-          row.hidden = !row.dataset.search.includes(query);
+        let visible = 0;
+        Array.from(body.rows).forEach(row => {
+          row.hidden = !row.dataset.search.includes(query) || (!!subjectSelect.value && row.dataset.subject !== subjectSelect.value);
+          if (!row.hidden) visible++;
         });
-      });
+        summary.textContent = visible.toLocaleString() + " of " + listedCourses.length.toLocaleString() + " courses · " + subjects.length + " subjects";
+      };
+      filterInput.addEventListener("input", applyFilters);
+      subjectSelect.addEventListener("change", applyFilters);
     } catch (error) {
       summary.textContent = "Could not load the course catalog.";
       summary.setAttribute("role", "alert");
