@@ -4,6 +4,17 @@ import { Router } from "express";
 export function createPlannerRoutes(supabase) {
   const router = Router();
   const grades = new Set(["", "A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D+", "D", "D-", "F"]);
+  router.use((req, res, next) => {
+    const origin = req.get("Origin");
+    if (origin === "https://atalwar0312.github.io") {
+      res.set("Access-Control-Allow-Origin", origin);
+      res.vary("Origin");
+      res.set("Access-Control-Allow-Headers", "Authorization, Content-Type");
+      res.set("Access-Control-Allow-Methods", "GET, PUT, DELETE, OPTIONS");
+    }
+    if (req.method === "OPTIONS") return res.sendStatus(204);
+    next();
+  });
   router.use(async (req, res, next) => {
     res.set("Cache-Control", "no-store");
     const match = /^Bearer (\S+)$/i.exec(req.get("Authorization") || "");
@@ -25,7 +36,7 @@ export function createPlannerRoutes(supabase) {
   router.get("/", async (req, res) => {
     const id = req.studentId;
     const [courses, programs] = await Promise.all([
-      supabase.from("student_courses").select("id,course_id,letter_grade,planner_units,courses(prefix,number,name,units)").eq("user_id", id).order("id").limit(500),
+      supabase.from("student_courses").select("id,course_id,letter_grade,planner_units,courses(prefix,number,name,units)").eq("user_id", id).eq("status", "completed").order("id").limit(500),
       supabase.from("student_programs").select("major,minors").eq("student_id", id).maybeSingle()
     ]);
     const rows = checked(courses) || [];
