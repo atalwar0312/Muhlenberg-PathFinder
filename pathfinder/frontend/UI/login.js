@@ -95,6 +95,29 @@ form.addEventListener('submit', async (event) => {
   }
 });
 
-document.getElementById('forgot-password').addEventListener('click', () => {
-  showMessage('Password reset is not available. Contact the Muhlenberg IT department for assistance.');
+document.getElementById('forgot-password').addEventListener('click', async () => {
+  const address = email.value.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
+    setError(email, 'Enter your registered college email first.');
+    email.focus();
+    return;
+  }
+  const button = document.getElementById('forgot-password');
+  button.disabled = true;
+  message.hidden = true;
+  try {
+    const redirect = 'https://muhlenberg-pathfinder.onrender.com/reset-password.html';
+    const response = await fetch(SUPABASE_URL + '/auth/v1/recover?redirect_to=' + encodeURIComponent(redirect), {
+      method: 'POST',
+      headers: { apikey: SUPABASE_PUBLISHABLE_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: address })
+    });
+    if (!response.ok) {
+      showMessage('Unable to send a recovery email right now. Please try again later or contact the PathFinder team.');
+      return;
+    }
+    showMessage('If an eligible account exists, a password reset link will be sent. Check your inbox and spam folder.');
+  } catch {
+    showMessage('Unable to request password recovery right now. Check your connection and try again.');
+  } finally { button.disabled = false; }
 });
