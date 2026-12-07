@@ -33,6 +33,30 @@ export function createPlannerRoutes(supabase) {
     if (result.error) throw result.error;
     return result.data;
   }
+  // Use the same database catalog for browsing and saving; paginate below PostgREST's row cap.
+  router.get("/catalog", async (_req, res) => {
+    const courses = [];
+    for (let offset = 0; ; offset += 250) {
+      const page = checked(await supabase.from("courses")
+        .select("id,prefix,number,name,units").order("id", { ascending: true })
+        .range(offset, offset + 249)) || [];
+      courses.push(...page);
+      if (page.length < 250) break;
+    }
+    res.json({ courses });
+  });
+  router.get("/program-catalog", async (_req, res) => {
+    const programs = checked(await supabase.from("programs")
+      .select("id,name,type").order("id").limit(500)) || [];
+    const ids = programs.map(p => p.id);
+    const requirements = ids.length ? checked(await supabase.from("requirements")
+      .select("id,program_id,name,courses_required,sort_order,path,notes")
+      .in("program_id", ids).order("sort_order").order("id").limit(1000)) || [] : [];
+    const items = requirements.length ? checked(await supabase.from("requirements_items")
+      .select("id,requirement_id,prefix,number,min_number,max_number")
+      .in("requirement_id", requirements.map(r => r.id)).order("id").limit(1000)) || [] : [];
+    res.json({ programs: programs.map(p => ({ ...p, requirements: requirements.filter(r => r.program_id === p.id).map(r => ({ ...r, items: items.filter(i => i.requirement_id === r.id) })) })) });
+  });
   router.get("/", async (req, res) => {
     const id = req.studentId;
     const [courses, programs] = await Promise.all([
