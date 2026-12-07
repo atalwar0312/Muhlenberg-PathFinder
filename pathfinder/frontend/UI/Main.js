@@ -98,7 +98,7 @@
     "A+": 4, A: 4, "A-": 3.7, "B+": 3.3, B: 3, "B-": 2.7,
     "C+": 2.3, C: 2, "C-": 1.7, "D+": 1.3, D: 1, "D-": 0.7, F: 0,
   };
-  const programDefinitions = [
+  let programDefinitions = [
     {
       name: "Computer Science",
       type: "major",
@@ -164,8 +164,8 @@
 
   const PROGRAM_SELECTION_KEY = "pathfinder-program-selection";
   const initialProgramSelection = { major: "Computer Science", minors: [] };
-  const majorOptions = [...new Set(programDefinitions.filter((program) => program.type === "major").map((program) => program.name))];
-  const minorOptions = [...new Set(programDefinitions.filter((program) => program.type === "minor").map((program) => program.name))];
+  let majorOptions = [...new Set(programDefinitions.filter((program) => program.type === "major").map((program) => program.name))];
+  let minorOptions = [...new Set(programDefinitions.filter((program) => program.type === "minor").map((program) => program.name))];
   const isProgramsPage = currentPage === "programs";
   let unsupportedMinorsRemoved = false;
 
@@ -200,9 +200,43 @@
     academicSelection = data.selection;
     academicReady = true;
   }
+  let programCatalogWarning = "";
+  async function loadProgramCatalog() {
+    const data = await plannerRequest("/program-catalog");
+    if (!Array.isArray(data.programs) || !data.programs.length) throw new Error("No programs returned");
+    const original = programDefinitions;
+    const definitions = data.programs.filter(p => ["major", "minor"].includes(String(p.type).toLowerCase())).map(p => {
+      const type = String(p.type).toLowerCase();
+      const existing = original.find(d => d.name === p.name && d.type === type);
+      // Retain the reviewed CS/math logic, including special alternative and level rules.
+      if (existing) return existing;
+      const requirements = Array.isArray(p.requirements) ? p.requirements : [];
+      // Path alternatives and free-form notes need manual review; do not claim completion.
+      const usable = requirements.length > 0 && requirements.every(r =>
+        !String(r.path ?? "").trim() && !String(r.notes ?? "").trim() &&
+        Number.isInteger(Number(r.courses_required)) && Number(r.courses_required) > 0 &&
+        Array.isArray(r.items) && r.items.length > 0 && r.items.every(item =>
+          String(item.prefix ?? "").trim() &&
+          (String(item.number ?? "").trim() || item.min_number != null || item.max_number != null)
+        ));
+      return { name: p.name, type, requirements: usable ? requirements.map(r => ({
+        label: r.name, slots: Number(r.courses_required),
+        matches: course => r.items.some(item => {
+          if (String(item.prefix).trim().toUpperCase() !== String(course.subject).trim().toUpperCase()) return false;
+          if (String(item.number ?? "").trim()) return String(item.number).trim().toUpperCase() === String(course.number).trim().toUpperCase();
+          const n = Number.parseInt(course.number, 10);
+          return Number.isFinite(n) && (item.min_number == null || n >= Number(item.min_number)) && (item.max_number == null || n <= Number(item.max_number));
+        })
+      })) : [] };
+    });
+    if (!definitions.some(p => p.type === "major")) throw new Error("No major programs returned");
+    programDefinitions = definitions;
+    majorOptions = [...new Set(definitions.filter(p => p.type === "major").map(p => p.name))];
+    minorOptions = [...new Set(definitions.filter(p => p.type === "minor").map(p => p.name))];
+  }
   function getProgramSelection() {
     const selection = academicSelection;
-    const major = majorOptions.includes(selection?.major) ? selection.major : initialProgramSelection.major;
+    const major = majorOptions.includes(selection?.major) ? selection.major : (majorOptions.includes(initialProgramSelection.major) ? initialProgramSelection.major : majorOptions[0]);
     const minors = Array.isArray(selection?.minors)
       ? [...new Set(selection.minors)].filter(m => minorOptions.includes(m) && m !== major).slice(0, 2) : [];
     return { major, minors };
@@ -1466,7 +1500,7 @@ function matchesRequirement(course, requirement) {
     const card = createElement("section", "planner-card");
     card.appendChild(textNode("h2", "planner-card-title", "Choose your academic programs"));
     card.appendChild(textNode("p", "planner-note", "Select one major and up to two minors. Your choices are saved to your account and used for your dashboard and requirement progress."));
-    card.appendChild(textNode("p", "planner-note", "Current requirement data is available for Computer Science and Mathematics. Other programs are not selectable yet."));
+    card.appendChild(textNode("p", "planner-note", "Select any program available in Supabase. Programs with incomplete or complex requirements will show progress as unavailable."));
     if (unsupportedMinorsRemoved) {
       card.appendChild(textNode("p", "planner-error", "A saved minor was removed because its requirement data is not available."));
     }
@@ -1607,39 +1641,20 @@ function matchesRequirement(course, requirement) {
     return rows;
   }
 
+  let catalogPromise;
   async function loadCourseCatalog() {
-    const response = await fetch(COURSE_CATALOG_URL);
-    if (!response.ok) throw new Error(`Catalog request failed (${response.status}).`);
-
-    const rows = parseCSV(await response.text());
-    const headers = rows.shift();
-    if (!headers) throw new Error("The course catalog is empty.");
-    const normalizedHeaders = headers.map((header) => header.trim().toLowerCase());
-    const subjectIndex = normalizedHeaders.indexOf("subject");
-    const numberIndex = normalizedHeaders.indexOf("number");
-    const nameIndex = normalizedHeaders.indexOf("name");
-    const unitsIndex = normalizedHeaders.indexOf("course unit(s):");
-    if (subjectIndex < 0 || numberIndex < 0 || nameIndex < 0) {
-      throw new Error("The catalog is missing the Subject, Number, or Name column.");
-    }
-
-    const courses = rows.map((row) => {
-      const subject = (row[subjectIndex] || "").trim();
-      const number = (row[numberIndex] || "").trim();
-      const name = (row[nameIndex] || "").trim();
-      const unitValue = unitsIndex < 0 ? "" : (row[unitsIndex] || "").trim();
-      const parsedUnits = Number.parseFloat(unitValue);
-      return {
-        subject,
-        number,
-        name,
-        code: `${subject} ${number}`,
-        units: Number.isFinite(parsedUnits) && parsedUnits > 0 ? parsedUnits : null,
-      };
-    }).filter((course) => course.subject && course.number && course.name);
-
-    if (!courses.length) throw new Error("The catalog did not contain any complete course entries.");
-    return courses;
+    if (!catalogPromise) catalogPromise = (async () => {
+      const data = await plannerRequest("/catalog");
+      if (!Array.isArray(data.courses) || !data.courses.length) throw new Error("No courses returned");
+      return data.courses.map(row => {
+        const subject = String(row.prefix ?? "").trim();
+        const number = String(row.number ?? "").trim();
+        const name = String(row.name ?? "").trim();
+        const units = row.units == null ? null : Number(row.units);
+        return { id: row.id, subject, number, name, code: subject + " " + number, units: Number.isFinite(units) && units > 0 ? units : null };
+      }).filter(c => c.subject && c.number && c.name);
+    })().catch(error => { catalogPromise = null; throw error; });
+    return catalogPromise;
   }
 
   function buildHistoryEditor(catalog) {
@@ -1848,10 +1863,10 @@ function matchesRequirement(course, requirement) {
 
     try {
       const courses = await loadCourseCatalog();
-      const listedCourses = courses.filter((course) => ["MTH", "MTH/STA", "STA", "CSI"].includes(course.subject));
+      const listedCourses = courses;
       page.appendChild(buildHistoryEditor(listedCourses));
 
-      summary.textContent = `${listedCourses.length.toLocaleString()} Mathematics, Statistics, and Computer Science courses`;
+      summary.textContent = `${listedCourses.length.toLocaleString()} courses across all departments`;
       const filterInput = createElement("input");
       filterInput.type = "search";
       filterInput.placeholder = "Filter catalog by subject, number, or name";
@@ -1902,7 +1917,7 @@ function matchesRequirement(course, requirement) {
     const history = getCourseHistory();
     const content = createElement("section", "planner-card");
     content.appendChild(textNode("h2", "planner-card-title", "Programs closest to your completed coursework"));
-    content.appendChild(textNode("p", "planner-note", "Suggestions are separate from your declarations and use the Mathematics and Computer Science requirement set."));
+    content.appendChild(textNode("p", "planner-note", "Suggestions use available academic requirements; programs with incomplete or unreviewed complex rules are excluded."));
     if (!history.length) {
       content.appendChild(textNode("p", "planner-note", "Add completed courses in Courses to see ranked program suggestions."));
       return content;
@@ -1914,6 +1929,7 @@ function matchesRequirement(course, requirement) {
     const majorAreas = new Set([...declaredMajors].map((name) => name.toLowerCase()));
     const candidates = programDefinitions
       .filter((program) =>
+        program.requirements.length > 0 &&
         !(program.type === "major" && declaredMajors.has(program.name)) &&
         !(program.type === "minor" && declaredMinors.has(program.name)) &&
         !(program.type === "minor" && majorAreas.has(program.name.toLowerCase()))
@@ -2170,6 +2186,7 @@ function matchesRequirement(course, requirement) {
 
     try {
       await loadAcademicData();
+      await loadProgramCatalog().catch(() => { programCatalogWarning = "Full program catalog unavailable; showing reviewed Computer Science and Mathematics options."; });
     } catch (error) {
       document.body.textContent = "";
       const message = document.createElement("p");
@@ -2266,6 +2283,7 @@ function matchesRequirement(course, requirement) {
     );
 
     const main = createElement("main", `main-panel${currentPage === "index" ? " dashboard-page" : ""}`);
+    if (programCatalogWarning) main.appendChild(textNode("p", "planner-error", programCatalogWarning));
     let header = null;
 
     if (isCoursesPage) {
@@ -2306,7 +2324,7 @@ function matchesRequirement(course, requirement) {
     const history = getCourseHistory();
     const selection = getProgramSelection();
     const majorProgram = programDefinitions.find((definition) => definition.name === selection.major && definition.type === "major");
-    const majorProgress = majorProgram ? evaluateProgram(majorProgram, history).percent : null;
+    const majorProgress = majorProgram?.requirements.length ? evaluateProgram(majorProgram, history).percent : null;
     const completedUnits = history.reduce((total, course) => total + course.units, 0);
 
 
@@ -2314,7 +2332,7 @@ function matchesRequirement(course, requirement) {
     if (majorProgress !== null) charts.appendChild(createProgressRing(`MAJOR · ${selection.major}`, majorProgress, COLORS.RED));
     selection.minors.forEach((minor) => {
       const minorProgram = programDefinitions.find((definition) => definition.name === minor && definition.type === "minor");
-      if (minorProgram) {
+      if (minorProgram?.requirements.length) {
         const progress = evaluateProgram(minorProgram, history).percent;
         charts.appendChild(createProgressRing(`MINOR · ${minor}`, progress, COLORS.DARK_RED));
       } else {
