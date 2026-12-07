@@ -1,4 +1,5 @@
 import express from "express";
+import { createPlannerRoutes } from "./routes/planner.js";
 import { fileURLToPath } from "node:url";
 import { createStudentRoutes } from "./routes/students.js";
 import { createCourseRoutes } from "./routes/courses.js";
@@ -25,6 +26,8 @@ export function createApp(supabase, repository = studentRepository) {
     });
   });
 
+  app.use("/api/planner", createPlannerRoutes(supabase));
+  // Legacy student endpoints contain fictional demo fixtures only; never attach real records here.
   app.use("/api/students", createStudentRoutes(studentController));
   app.use("/api/courses", createCourseRoutes(supabase));
   app.use("/api/programs", createProgramRoutes(supabase));

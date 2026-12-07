@@ -88,7 +88,7 @@
       label: "Minor",
     },
   };
-  const currentPage = window.location.pathname.split("/").pop().replace(/\.html$/, "") || "index";
+  const currentPage = (window.location.pathname.split("/").pop().replace(/\.html$/, "") || "index").replace(/^dashboard$/, "index");
   const isCoursesPage = currentPage === "courses";
   const isHistoryPage = currentPage === "history";
   const isOpportunitiesPage = currentPage === "opportunities";
@@ -169,40 +169,70 @@
   const isProgramsPage = currentPage === "programs";
   let unsupportedMinorsRemoved = false;
 
+  let academicHistory = [];
+  let academicSelection = null;
+  let academicReady = false;
+  let academicWritePending = false;
+  async function plannerRequest(path = "", method = "GET", body) {
+    const base = location.hostname.endsWith(".github.io")
+      ? "https://muhlenberg-pathfinder.onrender.com/api/planner"
+      : "/api/planner";
+    let token = await currentAccessToken();
+    if (!token) throw new Error("Please sign in again.");
+    const send = () => fetch(base + path, {
+      method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: "no-store"
+    });
+    let response = await send();
+    if (response.status === 401) {
+      token = await refreshUserToken();
+      if (!token) throw new Error("Please sign in again.");
+      response = await send();
+    }
+    if (!response.ok) throw new Error("Academic data request failed (" + response.status + "). Please retry.");
+    return response.json();
+  }
+  async function loadAcademicData() {
+    const data = await plannerRequest();
+    if (!Array.isArray(data.history)) throw new Error("Invalid academic data response");
+    academicHistory = data.history;
+    academicSelection = data.selection;
+    academicReady = true;
+  }
   function getProgramSelection() {
-    const stored = localStorage.getItem(userStorageKey(PROGRAM_SELECTION_KEY));
-    if (!stored) return { major: initialProgramSelection.major, minors: [...initialProgramSelection.minors] };
-
-    const selection = JSON.parse(stored);
-    if (!selection || !majorOptions.includes(selection.major) || !Array.isArray(selection.minors) ||
-      selection.minors.length > 2 || selection.minors.some((minor) => typeof minor !== "string" || minor === selection.major) ||
-      new Set(selection.minors).size !== selection.minors.length) {
-      throw new Error("Saved major and minor selections are invalid.");
-    }
-    const supportedMinors = selection.minors.filter((minor) => minorOptions.includes(minor));
-    if (supportedMinors.length !== selection.minors.length) {
-      unsupportedMinorsRemoved = true;
-      const updatedSelection = { major: selection.major, minors: supportedMinors };
-      saveProgramSelection(updatedSelection);
-      return updatedSelection;
-    }
-    return selection;
+    const selection = academicSelection;
+    const major = majorOptions.includes(selection?.major) ? selection.major : initialProgramSelection.major;
+    const minors = Array.isArray(selection?.minors)
+      ? [...new Set(selection.minors)].filter(m => minorOptions.includes(m) && m !== major).slice(0, 2) : [];
+    return { major, minors };
   }
-
-  function saveProgramSelection(selection) {
-    localStorage.setItem(userStorageKey(PROGRAM_SELECTION_KEY), JSON.stringify(selection));
+  async function saveProgramSelection(selection) {
+    if (!academicReady || academicWritePending) throw new Error("Academic data is not ready. Please retry.");
+    academicWritePending = true;
+    try {
+      await plannerRequest("/programs", "PUT", selection);
+      academicSelection = { major: selection.major, minors: [...selection.minors] };
+    } finally { academicWritePending = false; }
   }
-
   function getCourseHistory() {
-    const stored = localStorage.getItem(userStorageKey(COURSE_HISTORY_KEY));
-    if (!stored) return [];
-    const history = JSON.parse(stored);
-    if (!Array.isArray(history)) throw new Error("Saved course history is not a valid list.");
-    return history;
+    return academicHistory.map(course => ({ ...course }));
   }
-
-  function saveCourseHistory(history) {
-    localStorage.setItem(userStorageKey(COURSE_HISTORY_KEY), JSON.stringify(history));
+  async function saveCourseRecord(record) {
+    if (!academicReady || academicWritePending) throw new Error("Academic data is not ready. Please retry.");
+    academicWritePending = true;
+    try {
+      await plannerRequest("/course", "PUT", { code: record.code, grade: record.grade, units: record.units });
+      await loadAcademicData();
+    } finally { academicWritePending = false; }
+  }
+  async function removeCourseRecord(code) {
+    if (!academicReady || academicWritePending) throw new Error("Academic data is not ready. Please retry.");
+    academicWritePending = true;
+    try {
+      await plannerRequest("/course?code=" + encodeURIComponent(code), "DELETE");
+      await loadAcademicData();
+    } finally { academicWritePending = false; }
   }
 
   function isBlockedAsFirstComputerScienceCourse(course, history, editingCode = null) {
@@ -1273,7 +1303,8 @@ function matchesRequirement(course, requirement) {
   };
 
   function goToPage(pageName) {
-    window.location.href = `${pageName}.html`;
+    if (academicWritePending) return;
+    window.location.href = location.hostname.endsWith(".github.io") && pageName === "index" ? "dashboard.html" : `${pageName}.html`;
   }
 
   function buildSidebarButton({ label, page, active = false, child = false, onClick }) {
@@ -1434,7 +1465,7 @@ function matchesRequirement(course, requirement) {
     const selection = getProgramSelection();
     const card = createElement("section", "planner-card");
     card.appendChild(textNode("h2", "planner-card-title", "Choose your academic programs"));
-    card.appendChild(textNode("p", "planner-note", "Select one major and up to two minors. Your choices are saved in this browser and used for your dashboard and requirement progress."));
+    card.appendChild(textNode("p", "planner-note", "Select one major and up to two minors. Your choices are saved to your account and used for your dashboard and requirement progress."));
     card.appendChild(textNode("p", "planner-note", "Current requirement data is available for Computer Science and Mathematics. Other programs are not selectable yet."));
     if (unsupportedMinorsRemoved) {
       card.appendChild(textNode("p", "planner-error", "A saved minor was removed because its requirement data is not available."));
@@ -1506,7 +1537,7 @@ function matchesRequirement(course, requirement) {
     saveButton.type = "submit";
     actions.appendChild(saveButton);
     form.append(majorField, minorGroup, error, actions);
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const minors = minorValues.filter(Boolean);
       if (minors.length !== minorValues.length) {
@@ -1524,8 +1555,14 @@ function matchesRequirement(course, requirement) {
         error.hidden = false;
         return;
       }
-      saveProgramSelection({ major: majorSelect.value, minors });
-      goToPage("index");
+      saveButton.disabled = true;
+      try {
+        await saveProgramSelection({ major: majorSelect.value, minors });
+        goToPage("index");
+      } catch (e) {
+        error.textContent = e.message;
+        error.hidden = false;
+      } finally { saveButton.disabled = false; }
     });
     card.appendChild(form);
     return card;
@@ -1608,7 +1645,7 @@ function matchesRequirement(course, requirement) {
   function buildHistoryEditor(catalog) {
     const card = createElement("section", "planner-card");
     card.appendChild(textNode("h2", "planner-card-title", "Completed course history"));
-    card.appendChild(textNode("p", "planner-note", "Choose courses from the catalog and save their grade and course units. Records are stored locally in this browser."));
+    card.appendChild(textNode("p", "planner-note", "Choose courses from the catalog and save their grade and course units. Records are saved to your account and available across devices."));
     card.appendChild(textNode("p", "planner-note", "Computer Science majors must complete another CSI course before CSI 111 or CSI 970."));
 
     const form = createElement("form", "course-entry-form");
@@ -1728,10 +1765,14 @@ function matchesRequirement(course, requirement) {
         });
         const removeButton = textNode("button", "table-action", "Remove");
         removeButton.type = "button";
-        removeButton.addEventListener("click", () => {
-          saveCourseHistory(getCourseHistory().filter((saved) => saved.code !== course.code));
-          if (editingCode === course.code) resetForm();
-          renderHistory();
+        removeButton.addEventListener("click", async () => {
+          removeButton.disabled = true;
+          try {
+            await removeCourseRecord(course.code);
+            if (editingCode === course.code) resetForm();
+            renderHistory();
+          } catch (e) { showError(e.message); }
+          finally { removeButton.disabled = false; }
         });
         actionGroup.append(editButton, removeButton);
         actionsCell.appendChild(actionGroup);
@@ -1746,7 +1787,7 @@ function matchesRequirement(course, requirement) {
       const selected = catalog.find((course) => course.code.toLowerCase() === courseInput.value.trim().toLowerCase());
       if (selected && selected.units) unitsInput.value = String(selected.units);
     });
-    form.addEventListener("submit", (event) => {
+    form.addEventListener("submit", async (event) => {
       event.preventDefault();
       showError("");
       const selected = catalog.find((course) => course.code.toLowerCase() === courseInput.value.trim().toLowerCase());
@@ -1786,9 +1827,13 @@ function matchesRequirement(course, requirement) {
         }
         history.push(record);
       }
-      saveCourseHistory(history);
-      resetForm();
-      renderHistory();
+      saveButton.disabled = true;
+      try {
+        await saveCourseRecord(record);
+        resetForm();
+        renderHistory();
+      } catch (e) { showError(e.message); }
+      finally { saveButton.disabled = false; }
     });
     cancelButton.addEventListener("click", resetForm);
     renderHistory();
@@ -2123,6 +2168,22 @@ function matchesRequirement(course, requirement) {
       return;
     }
 
+    try {
+      await loadAcademicData();
+    } catch (error) {
+      document.body.textContent = "";
+      const message = document.createElement("p");
+      message.setAttribute("role", "alert");
+      message.textContent = "PathFinder could not load your saved academic records. Please refresh or sign in again. Your records have not been changed.";
+      const retry = document.createElement("button");
+      retry.textContent = "Retry";
+      retry.onclick = () => location.reload();
+      const login = document.createElement("a");
+      login.href = "login.html";
+      login.textContent = "Sign in again";
+      document.body.append(message, retry, login);
+      return;
+    }
     const page = pageContent[currentPage];
     document.title = isCoursesPage ? "Courses | PathFinder" :
       isOpportunitiesPage ? "Opportunity Finder | PathFinder" :
@@ -2272,9 +2333,15 @@ function matchesRequirement(course, requirement) {
     document.body.append(shell, buildHalChatWidget());
   }
 
+  function startApp() {
+    init().catch(error => {
+      console.error("PathFinder startup failed", error);
+      document.body.textContent = "PathFinder could not load. Refresh the page or sign in again.";
+    });
+  }
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
+    document.addEventListener("DOMContentLoaded", startApp);
   } else {
-    init();
+    startApp();
   }
 })();
