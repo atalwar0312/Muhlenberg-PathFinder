@@ -7,16 +7,66 @@
   const ACCESS_TOKEN_KEY = "pathfinder-supabase-access-token";
   const REFRESH_TOKEN_KEY = "pathfinder-supabase-refresh-token";
   const TOKEN_EXPIRY_KEY = "pathfinder-supabase-token-expiry";
-  const SUPABASE_LOGIN_EMAIL = "hplaskoff@muhlenberg.edu";
-  const SUPABASE_LOGIN_PASSWORD = "pathfinder2026";
 
   // Student details for the planner.
-  const student = {
-    name: "Andrew Jarrah",
-    student_id: "0000000000",
-    class_year: "Junior",
-    graduation_term: "Spring 2028",
-  };
+  const student = { name: "", student_id: "", class_year: "", graduation_term: "" };
+  let authenticatedUserId = "";
+  function userStorageKey(key) {
+    if (!authenticatedUserId) throw new Error("Sign-in required");
+    return key + ":" + authenticatedUserId;
+  }
+  function clearSession() {
+    for (const key of ["pathfinder-authenticated", "pathfinder-auth-version", ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY, TOKEN_EXPIRY_KEY]) {
+      sessionStorage.removeItem(key);
+    }
+  }
+  let refreshInFlight;
+  async function refreshUserToken() {
+    if (refreshInFlight) return refreshInFlight;
+    refreshInFlight = (async () => {
+      const refreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY);
+      if (!refreshToken) return null;
+      const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: { apikey: SUPABASE_PUBLISHABLE_KEY, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: refreshToken })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.access_token) return null;
+      sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
+      if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
+      sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(data.expires_at || Math.floor(Date.now()/1000) + (data.expires_in || 0)));
+      return data.access_token;
+    })();
+    try { return await refreshInFlight; } finally { refreshInFlight = null; }
+  }
+  async function currentAccessToken() {
+    const token = sessionStorage.getItem(ACCESS_TOKEN_KEY);
+    const expiry = Number(sessionStorage.getItem(TOKEN_EXPIRY_KEY));
+    return token && expiry > Math.floor(Date.now()/1000) + 30 ? token : refreshUserToken();
+  }
+  async function loadAuthenticatedProfile() {
+    if (sessionStorage.getItem("pathfinder-auth-version") !== "2") return false;
+    const token = await currentAccessToken();
+    if (!token) return false;
+    const headers = { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` };
+    const userResponse = await fetch(`${SUPABASE_URL}/auth/v1/user`, { headers });
+    if (!userResponse.ok) return false;
+    const user = await userResponse.json();
+    if (!user.id) return false;
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}&select=id,full_name,role,student_number,class_year,graduation_term`, { headers });
+    if (!response.ok) return false;
+    const profiles = await response.json();
+    const profile = profiles[0];
+    if (!profile || profile.id !== user.id || profile.role !== "student") return false;
+    authenticatedUserId = user.id;
+    student.name = profile.full_name;
+    student.student_id = profile.student_number || "Not set";
+    student.class_year = profile.class_year || "Not set";
+    student.graduation_term = profile.graduation_term || "Not set";
+    identityFields.splice(0, identityFields.length, ["STUDENT", student.name], ["ID NUMBER", student.student_id], ["CLASS YEAR", student.class_year], ["PROJECTED GRADUATION", student.graduation_term]);
+    return true;
+  }
 
   // Top summary fields.
   const identityFields = [
@@ -120,7 +170,7 @@
   let unsupportedMinorsRemoved = false;
 
   function getProgramSelection() {
-    const stored = localStorage.getItem(PROGRAM_SELECTION_KEY);
+    const stored = localStorage.getItem(userStorageKey(PROGRAM_SELECTION_KEY));
     if (!stored) return { major: initialProgramSelection.major, minors: [...initialProgramSelection.minors] };
 
     const selection = JSON.parse(stored);
@@ -140,11 +190,11 @@
   }
 
   function saveProgramSelection(selection) {
-    localStorage.setItem(PROGRAM_SELECTION_KEY, JSON.stringify(selection));
+    localStorage.setItem(userStorageKey(PROGRAM_SELECTION_KEY), JSON.stringify(selection));
   }
 
   function getCourseHistory() {
-    const stored = localStorage.getItem(COURSE_HISTORY_KEY);
+    const stored = localStorage.getItem(userStorageKey(COURSE_HISTORY_KEY));
     if (!stored) return [];
     const history = JSON.parse(stored);
     if (!Array.isArray(history)) throw new Error("Saved course history is not a valid list.");
@@ -152,7 +202,7 @@
   }
 
   function saveCourseHistory(history) {
-    localStorage.setItem(COURSE_HISTORY_KEY, JSON.stringify(history));
+    localStorage.setItem(userStorageKey(COURSE_HISTORY_KEY), JSON.stringify(history));
   }
 
   function isBlockedAsFirstComputerScienceCourse(course, history, editingCode = null) {
@@ -1905,63 +1955,8 @@ function matchesRequirement(course, requirement) {
       return null;
     };
 
-    const refreshAccessToken = async () => {
-      const refreshToken = sessionStorage.getItem(REFRESH_TOKEN_KEY);
-      if (refreshToken) {
-        const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
-          method: "POST",
-          headers: {
-            apikey: SUPABASE_PUBLISHABLE_KEY,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ refresh_token: refreshToken }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (response.ok && data.access_token) {
-          sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
-          if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
-          if (Number.isFinite(data.expires_at)) {
-            sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(data.expires_at));
-          } else if (Number.isFinite(data.expires_in)) {
-            sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(Math.floor(Date.now() / 1000) + data.expires_in));
-          }
-          return data.access_token;
-        }
-      }
-
-      const response = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
-        method: "POST",
-        headers: {
-          apikey: SUPABASE_PUBLISHABLE_KEY,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          email: SUPABASE_LOGIN_EMAIL,
-          password: SUPABASE_LOGIN_PASSWORD,
-        }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.access_token) return null;
-
-      sessionStorage.setItem(ACCESS_TOKEN_KEY, data.access_token);
-      if (data.refresh_token) sessionStorage.setItem(REFRESH_TOKEN_KEY, data.refresh_token);
-      if (Number.isFinite(data.expires_at)) {
-        sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(data.expires_at));
-      } else if (Number.isFinite(data.expires_in)) {
-        sessionStorage.setItem(TOKEN_EXPIRY_KEY, String(Math.floor(Date.now() / 1000) + data.expires_in));
-      }
-      return data.access_token;
-    };
-
-    const getAccessToken = async () => {
-      let accessToken = sessionStorage.getItem(ACCESS_TOKEN_KEY);
-      const expiresAt = Number(sessionStorage.getItem(TOKEN_EXPIRY_KEY));
-      if (!accessToken) return await refreshAccessToken();
-      if (expiresAt && expiresAt <= Math.floor(Date.now() / 1000) + 30) {
-        accessToken = await refreshAccessToken();
-      }
-      return accessToken;
-    };
+    const refreshAccessToken = refreshUserToken;
+    const getAccessToken = currentAccessToken;
 
     const sendToHal = async (question) => {
       const trimmedQuestion = question.trim();
@@ -2122,7 +2117,8 @@ function matchesRequirement(course, requirement) {
 
   // Set up the page layout.
   async function init() {
-    if (sessionStorage.getItem("pathfinder-authenticated") !== "true") {
+    if (!await loadAuthenticatedProfile().catch(() => false)) {
+      clearSession();
       window.location.replace("login.html");
       return;
     }
@@ -2177,12 +2173,21 @@ function matchesRequirement(course, requirement) {
     });
 
     const signOutButton = textNode("button", "sidebar-button sidebar-signout", "LOG OUT");
-    signOutButton.addEventListener("click", () => {
-      sessionStorage.removeItem("pathfinder-authenticated");
-      sessionStorage.removeItem(ACCESS_TOKEN_KEY);
-      sessionStorage.removeItem(REFRESH_TOKEN_KEY);
-      sessionStorage.removeItem(TOKEN_EXPIRY_KEY);
-      window.location.replace("login.html");
+    signOutButton.addEventListener("click", async () => {
+      if (!window.confirm("Are you sure you want to log out of PathFinder?")) return;
+      signOutButton.disabled = true;
+      try {
+        const token = await currentAccessToken();
+        if (token) await fetch(`${SUPABASE_URL}/auth/v1/logout?scope=local`, {
+          method: "POST",
+          headers: { apikey: SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` }
+        });
+      } catch (error) {
+        console.warn("Remote logout could not be confirmed");
+      } finally {
+        clearSession();
+        window.location.replace("login.html");
+      }
     });
 
     sidebarNav.append(progressButton, submenu, coursesButton, opportunitiesButton, programsButton);
