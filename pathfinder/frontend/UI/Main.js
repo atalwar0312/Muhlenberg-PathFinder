@@ -2289,12 +2289,6 @@ function matchesRequirement(course, requirement) {
     sidebarNav.append(progressButton, submenu, coursesButton, opportunitiesButton, programsButton);
 
     sidebar.append(
-      (() => {
-        const logo = createElement("img", "sidebar-logo");
-        logo.src = "./pathfinder-logo.png";
-        logo.alt = "PathFinder";
-        return logo;
-      })(),
       textNode("div", "sidebar-subtitle", "Academic planning, in focus."),
       createElement("div", "sidebar-divider"),
       sidebarNav,
