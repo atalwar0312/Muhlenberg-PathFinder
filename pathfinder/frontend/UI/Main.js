@@ -974,6 +974,24 @@ function matchesRequirement(course, requirement) {
       color: #f5dfe2;
       font-size: 12px;
     }
+    .dashboard-page .header {
+      position: relative;
+      min-height: 76px;
+      padding-right: 170px;
+    }
+    .dashboard-logo {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 150px;
+      height: auto;
+      display: block;
+    }
+    @media (max-width: 620px) {
+      .dashboard-page .header { padding-right: 0; }
+      .dashboard-logo { position: static; width: 120px; margin-top: 12px; }
+    }
+
     .dashboard-page .header-title {
       font-size: 32px;
     }
@@ -2317,6 +2335,10 @@ function matchesRequirement(course, requirement) {
     }
 
     header = buildPageHeader("PathFinder", "A CLEAR VIEW OF WHAT YOU HAVE COMPLETED AND WHAT COMES NEXT.");
+    const dashboardLogo = createElement("img", "dashboard-logo");
+    dashboardLogo.src = "./pathfinder-logo.png";
+    dashboardLogo.alt = "PathFinder logo";
+    header.appendChild(dashboardLogo);
 
     const contentCard = createElement("section", "content-card");
     contentCard.appendChild(textNode("h2", "panel-title", "Progress"));
