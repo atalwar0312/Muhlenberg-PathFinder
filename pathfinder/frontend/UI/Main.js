@@ -2362,6 +2362,14 @@ function matchesRequirement(course, requirement) {
     }
     charts.appendChild(createProgressRing("GRADUATION UNITS", Math.min(100, Math.round(completedUnits / 32 * 100)), COLORS.GREEN));
     charts.appendChild(buildMetric(`${completedUnits.toFixed(1)} / 32`, "Course units earned"));
+    const remainingUnits = Math.max(32 - completedUnits, 0);
+
+    charts.appendChild(
+      buildMetric(
+        remainingUnits.toFixed(1),
+        "Course units remaining"
+      )
+    );
 
     contentCard.append(charts, buildNextCourses());
     main.append(header, buildIdentityBar(history), contentCard);
